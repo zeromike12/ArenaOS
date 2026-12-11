@@ -49,27 +49,44 @@ if [[ ! -f "$EFI" || ! -f "$ESP" ]]; then
 fi
 
 # Resolve QEMU/OVMF exactly like the test harness does.
-eval "$(cd "$REPO_ROOT" && "$PYTHON" - "$REPO_ROOT/build/vcon-stability.sock" <<'EOF'
+qemu_settings="$(cd "$REPO_ROOT" && "$PYTHON" - "$REPO_ROOT/build/vcon-stability.sock" <<'EOF'
+import shlex
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path("tools").resolve()))
 import arena_env
-print(f"QEMU=({' '.join(repr(x) for x in arena_env.qemu_cmd() + arena_env.qemu_data_args())})")
-print(f"OVMF_CODE={arena_env.ovmf_code()}")
-print(f"OVMF_VARS={arena_env.ovmf_vars_template()}")
-print(f"SCRATCH=({' '.join(repr(x) for x in arena_env.scratch_disk_args())})")
-print(f"NET=({' '.join(repr(x) for x in arena_env.net_args())})")
-print(f"RNG=({' '.join(repr(x) for x in arena_env.rng_args())})")
-print(f"KBD=({' '.join(repr(x) for x in arena_env.input_args())})")
-print(f"VCON=({' '.join(repr(x) for x in arena_env.console_args(Path(sys.argv[1])))})")
+print(f"QEMU=({shlex.join(arena_env.qemu_cmd() + arena_env.qemu_data_args())})")
+print(f"OVMF_CODE={shlex.quote(str(arena_env.ovmf_code()))}")
+print(f"OVMF_VARS={shlex.quote(str(arena_env.ovmf_vars_template()))}")
+print(f"SCRATCH=({shlex.join(arena_env.scratch_disk_args())})")
+print(f"NET=({shlex.join(arena_env.net_args())})")
+print(f"RNG=({shlex.join(arena_env.rng_args())})")
+print(f"KBD=({shlex.join(arena_env.input_args())})")
+print(f"VCON=({shlex.join(arena_env.console_args(Path(sys.argv[1])))})")
 EOF
 )"
+eval "$qemu_settings"
 
+STABILITY_RECEIPT="$REPO_ROOT/build/stability-receipt.txt"
+STRICT_MANIFEST="$REPO_ROOT/docs/phase15/patched-tcg-qualification.json"
 if [[ "$PHASE15_STRICT_GATE" == 1 ]]; then
     PHASE15_EFI_SHA256="bbbc63df271c3d7d5109789369f72e093b02ef77c77ebe25273b6da4c00d238e"
     PHASE15_ESP_SHA256="631cc6452ecbacf58b2418e54b9c509bb717cc2211580ebef63f9aa4c13d866f"
     PHASE15_OVMF_CODE_SHA256="7e34e3b83224968bb0714c0ebc88f75c5c37b4cc892c902e511ccc7a7c107f94"
     PHASE15_OVMF_VARS_SHA256="5d2ac383371b408398accee7ec27c8c09ea5b74a0de0ceea6513388b15be5d1e"
+    if [[ -n "${PHASE15_CANDIDATE_MANIFEST:-}" ]]; then
+        STRICT_MANIFEST="$PHASE15_CANDIDATE_MANIFEST"
+        STABILITY_RECEIPT="$PHASE15_RECEIPTS_DIR/stability-receipt.txt"
+        image_hashes=$("$PYTHON" - "$STRICT_MANIFEST" <<'PYHASH'
+import json
+import sys
+from pathlib import Path
+image = json.loads(Path(sys.argv[1]).read_text())["strict_arenaos_image"]
+print(image["efi_sha256"], image["esp_sha256"])
+PYHASH
+)
+        read -r PHASE15_EFI_SHA256 PHASE15_ESP_SHA256 <<<"$image_hashes"
+    fi
     hash_file() { sha256sum "$1" | cut -d' ' -f1; }
     [[ "$(hash_file "$EFI")" == "$PHASE15_EFI_SHA256" ]] || { echo 'error: strict EFI identity mismatch' >&2; exit 1; }
     [[ "$(hash_file "$ESP")" == "$PHASE15_ESP_SHA256" ]] || { echo 'error: strict ESP identity mismatch' >&2; exit 1; }
@@ -143,13 +160,18 @@ t_start=$(date +%s)
 # Derived FRESH each run: the expectation is "every boot of THIS image
 # agrees", not "this image matches whatever ran here last week". A
 # stale file would reintroduce exactly the staleness this replaced.
-rm -f "$EXPECTED" "$REPO_ROOT/build/stability-receipt.txt"
+rm -f "$EXPECTED" "$STABILITY_RECEIPT"
 # 0.2 s polls per second of boot timeout: the feeder must never outlive
 # QEMU's timeout, or a boot that dies before the prompt wedges the
 # pipeline forever (timeout kills QEMU, not the grep loop).
 FEED_ITERS=$((BOOT_TIMEOUT * 5))
 
 for i in $(seq 1 "$N"); do
+    QEMU_STDERR=/dev/null
+    if [[ "$PHASE15_STRICT_GATE" == 1 ]]; then
+        SERIAL="$PHASE15_RECEIPTS_DIR/boots/serial-boot-$i.log"
+        QEMU_STDERR="$PHASE15_RECEIPTS_DIR/boots/qemu-stderr-boot-$i.log"
+    fi
     cp "$OVMF_VARS" "$VARS"              # fresh NVRAM every boot
     # Fresh AFS1 scratch disk EVERY boot (the fixture contract, and
     # load-bearing since M5.3: fs_service's fstest CREATEs a fixed
@@ -159,10 +181,6 @@ for i in $(seq 1 "$N"); do
     # desktop runs with its file service online.
     ( cd "$REPO_ROOT" && "$PYTHON" -c 'import sys; sys.path.insert(0, "tools"); import arena_env; arena_env.make_scratch_disk(afs2=True)' >/dev/null )
     rm -f "$SERIAL" "$QMP_SOCK" "$VCON_SOCK" "$REPO_ROOT/build/tcp-stability.log" "$REPO_ROOT/build/udp-dns-stability.log"
-    QEMU_STDERR=/dev/null
-    if [[ "$PHASE15_STRICT_GATE" == 1 ]]; then
-        QEMU_STDERR="$PHASE15_RECEIPTS_DIR/boots/qemu-stderr-boot-$i.log"
-    fi
     # M7.6: bind the host TCP fixture BEFORE QEMU starts. READY is
     # emitted only after listen() succeeds; no sleep/race and no
     # in-guest fake peer. One actor, one boot, like the typist.
@@ -230,7 +248,7 @@ for i in $(seq 1 "$N"); do
         while ! grep -aqF "$HALT_LINE" "$SERIAL" 2>/dev/null; do
             sleep 0.2; n=$((n + 1)); if (( n >= FEED_ITERS )); then exit 0; fi
         done
-    } | timeout "$BOOT_TIMEOUT" "${QEMU[@]}" \
+    } | timeout --foreground "$BOOT_TIMEOUT" "${QEMU[@]}" \
         -M q35 -m 512M -cpu qemu64,+nx,+smep,+smap \
         -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
         -drive if=pflash,format=raw,file="$VARS" \
@@ -264,7 +282,6 @@ for i in $(seq 1 "$N"); do
     cp "$REPO_ROOT/build/udp-dns-stability.log" \
         "$REPO_ROOT/build/udp-dns-stability-boot-$i.log" 2>/dev/null || true
     if [[ "$PHASE15_STRICT_GATE" == 1 ]]; then
-        cp "$SERIAL" "$PHASE15_RECEIPTS_DIR/boots/serial-boot-$i.log"
         cp "$REPO_ROOT/build/vcon-port.txt" \
            "$PHASE15_RECEIPTS_DIR/boots/vcon-boot-$i.txt" 2>/dev/null || true
         cp "$REPO_ROOT/build/vcon-dbg.txt" \
@@ -464,13 +481,11 @@ for i in $(seq 1 "$N"); do
     fi
 
     if [[ "$PHASE15_STRICT_GATE" == 1 ]]; then
-        saved_serial="$PHASE15_RECEIPTS_DIR/boots/serial-boot-$i.log"
-        saved_stderr="$PHASE15_RECEIPTS_DIR/boots/qemu-stderr-boot-$i.log"
         receipt_verdict=PASS
         if [[ -n "$why" ]]; then receipt_verdict=FAIL; fi
         if ! "$PYTHON" "$REPO_ROOT/tools/phase15_patched_tcg_boot_receipt.py" \
-            --manifest "$REPO_ROOT/docs/phase15/patched-tcg-qualification.json" \
-            --serial "$saved_serial" --qemu-stderr "$saved_stderr" \
+            --manifest "$STRICT_MANIFEST" \
+            --serial "$SERIAL" --qemu-stderr "$QEMU_STDERR" \
             --output "$PHASE15_RECEIPTS_DIR/boots/boot-$i.json" \
             --boot "$i" --cpu-profile qemu64,+nx,+smep,+smap \
             --qemu-exit "$rc" --stability-verdict "$receipt_verdict" \
@@ -531,6 +546,6 @@ fi
 [[ "$(sha256sum "$ESP" | cut -d' ' -f1)" == "$ESP_START_SHA" ]] || { echo 'error: ESP changed during stability'; exit 1; }
 printf '%s %s/%s\n' \
     "$(sha256sum "$EFI" | cut -d' ' -f1)" "$pass" "$N" \
-    > "$REPO_ROOT/build/stability-receipt.txt"
-echo "receipt: build/stability-receipt.txt ($(cat "$REPO_ROOT/build/stability-receipt.txt"))"
+    > "$STABILITY_RECEIPT"
+echo "receipt: $STABILITY_RECEIPT ($(cat "$STABILITY_RECEIPT"))"
 echo "STABILITY: PASS"

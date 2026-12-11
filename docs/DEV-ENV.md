@@ -6,6 +6,41 @@ reproducible offline (the primary sandbox has no access to crates.io,
 static.rust-lang.org, or Debian mirrors — everything below is pinned to
 reachable sources).
 
+## Stock QEMU setup
+
+Start with Ubuntu 24.04 on x86-64. Install Rust through rustup with the two
+official target components. Stock boot rebuilds the OS and verifies the
+checked-in Phase 14 PIE and signed APB1 fixtures against their pinned hashes.
+The strict build also reproduces the protected PIE from source at the
+canonical checkout path. That fixture embeds a compile-time source location.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git binutils ovmf qemu-system-x86 python3-venv
+rustup toolchain install 1.97.0 --profile minimal --component llvm-tools \
+  --target x86_64-unknown-none,x86_64-unknown-uefi
+python3 -m venv build/venv
+source build/venv/bin/activate
+python3 -m pip install -r tools/phase15_external/requirements.txt
+```
+
+On each run from the checkout:
+
+```bash
+python3 tools/boot_stock.py
+```
+
+The command uses `qemu-system-x86_64` on `PATH` with TCG and a matching
+non-Secure-Boot OVMF pair. Set both `ARENA_OVMF_CODE` and `ARENA_OVMF_VARS`
+for a custom firmware installation. For an extracted distribution package,
+`ARENA_STOCK_QEMU_DATA` can point at its QEMU ROM directory. The DNS and TCP
+fixtures need loopback UDP port 1053 and TCP port 54321. The smoke command
+serializes access to these ports across checkouts for the current user.
+
+Each attempt has an independent directory under `build/boot-runs/`. Read
+`run.json`, `build.log`, `serial-stock.log`, and `qemu-stderr-stock.log` to
+identify the stage that failed. Files appear when their stages start.
+
 ## Toolchain inventory (pinned)
 
 | Component | Version | Source | Install location |
@@ -27,7 +62,7 @@ nightly Rust.
 ```bash
 tools/dev-env/bootstrap.sh        # idempotent; uses sudo for /opt installs
 source tools/dev-env/env.sh       # PATH, QEMU/OVMF resolution for this shell
-tools/run_tests.sh                # builds + boots + asserts M1
+# See strict qualification setup for the patched backend and official targets.
 ```
 
 `bootstrap.sh` performs (skipping anything already present):
@@ -86,10 +121,6 @@ LD_LIBRARY_PATH=/opt/qemu/lib /opt/musl/lib/libc.so /opt/qemu/bin/qemu-system-x8
   -display none -serial file:build/serial.log -no-reboot
 ```
 
-On a normal workstation with system packages, the same scripts work with
-`qemu-system-x86_64`/`OVMF_CODE.fd` from PATH and distro locations — the
-resolution order lives in `tools/qemu_env.py` (env overrides:
-`ARENA_QEMU`, `ARENA_OVMF_CODE`, `ARENA_OVMF_VARS`).
 
 ## Debugging
 

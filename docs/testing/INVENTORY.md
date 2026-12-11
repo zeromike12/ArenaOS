@@ -157,7 +157,8 @@ present, are merged from the T workstream receipts on one sandbox
 | stability-100 | stability | stability | tools/stability_loop.sh | no | serial | 1034.559 | Final-artifact stability: 100 independent fresh boots of the exact build/ EFI/ESP, fully green |
 | fresh-archive-phase16 | package | package | tools/fresh_archive_verify.py | no | serial | 18.234 | Fresh-extraction verification of the sealed Phase 16 demonstration archive (static + guest) |
 | backend-xm-controls | guest | strict-phase15 | tools/backend_controls.py | no | serial | 4.662 | Independent #XM backend controls: patched QEMU must PASS, unpatched must expected-FAIL |
+| boot-entrypoints | host-python | infra | tools/test_boot_entrypoints.py | no | host |  | Stock boot verdict, failure logs and strict preflight controls |
 | infra-selftest | host-python | infra | tools/test_arena_test_infra.py | no | host | 3.707 | Testing-infrastructure controls (cache invalidation, evidence collision, fail-closed, semantic verdicts) |
 
-Counts by qualification role: infra=1, package=1, phase16-host=6, phase16-targeted=10, registered=121, stability=1, standalone=6, strict-phase15=4
-Total entries: 150; registered (run_tests.sh-equivalent): 121.
+Counts by qualification role: infra=2, package=1, phase16-host=6, phase16-targeted=10, registered=121, stability=1, standalone=6, strict-phase15=4
+Total entries: 151; registered (run_tests.sh-equivalent): 121.

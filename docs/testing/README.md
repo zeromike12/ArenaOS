@@ -1,18 +1,17 @@
 # Running ArenaOS tests
 
-ArenaOS now has one small test entry point:
+For a clean-checkout build, boot, and shutdown on stock QEMU:
 
 ```sh
-python3 tools/arena_test.py quick
+python3 tools/boot_stock.py
 ```
 
-Run commands from the repository root. In the development sandbox, use the
-canonical path `/workspace/ArenaOS`, because some reproducible build identities
-include the absolute build path.
+Install the [stock boot dependencies](../DEV-ENV.md#stock-qemu-setup) once.
+Run the regression commands from the repository root. Strict qualification
+uses the canonical path `/workspace/ArenaOS` because the protected build
+identities include the absolute build path.
 
-The existing `tools/run_tests.sh` has not been removed or changed. It remains
-the reference runner until the project explicitly accepts the new runner for
-qualification use.
+`tools/run_tests.sh` remains the reference for formal regression coverage.
 
 ## Authority boundary — read this first
 
@@ -21,7 +20,7 @@ qualification use.
 | `quick` | Fast development smoke feedback; **not** milestone qualification |
 | `affected` | Development feedback for the recorded affected selection; **not** milestone qualification |
 | `suite` | Focused evidence for named entries; omitted entries did not pass |
-| `full` | Complete regression coverage for its recorded 138-entry selection; **not** every milestone acceptance requirement |
+| `full` | Complete regression coverage for its recorded 139-entry selection; **not** every milestone acceptance requirement |
 | `qualify` | An implemented qualification-shaped proposal; **not yet approved** as a replacement |
 | `tools/run_tests.sh` | **Authoritative for formal qualification** |
 | `--jobs N` (`N > 1`) | Opt-in development parallelism; **not approved** for qualification evidence |
@@ -122,11 +121,50 @@ reliability items, and receives explicit M/C approval. Parallel
 qualification would require its own additional equivalence review. See
 `FINAL-REPORT.md` for the full promotion criteria.
 
+## Strict qualification
+
+Use an isolated x86-64 Linux host with a clean committed checkout at
+`/workspace/ArenaOS`, Rust 1.97.0 with both official target components,
+`rustfmt`, `clippy`, and the pinned Python dependencies from
+[the stock setup](../DEV-ENV.md#stock-qemu-setup). Use a host glibc that can
+run the patched QEMU and its bundled libraries. Use the checkout exclusively
+during qualification because some regression controls temporarily mutate
+source files and the guest fixtures use fixed ports.
+
+Verify and extract the accepted Phase 15 backend outside the checkout.
+From the repository root:
+
+```bash
+archive="$(realpath docs/phase15/artifacts/phase15-patched-tcg-qualification.tar.gz)"
+rustup component add --toolchain 1.97.0 rustfmt clippy
+sha256sum -c "$archive.sha256"
+backend="$(mktemp -d /tmp/arena-phase15.XXXXXX)"
+tar -xzf "$archive" -C "$backend"
+python3 tools/qualify.py --backend-dir "$backend"
+```
+
+The runner checks the backend and both target identities and initializes
+explicit TCG before running the authoritative `tools/run_tests.sh`. It then
+builds and hashes the candidate desktop EFI/ESP, runs the Phase 15 guest on
+both CPU profiles, and runs T4 with 100 fresh boots of the same pair. Exit 0
+means PASS, 1 means FAIL, and 2 means a preflight requirement blocked the run.
+
+The runner prints the attempt directory under `build/qualification-runs/`.
+Retain the full directory for review. From a checkout of the same candidate
+source, verify the directory after extracting a copy:
+
+```bash
+python3 tools/qualify.py --verify /path/to/extracted/run
+```
+
+The verifier checks raw logs, receipts, image hashes, and the source recorded
+by both Phase 15 and T4. The preserved Phase 15 archive still has its own
+fixed images and receipts.
+
 ## Sandbox environment
 
-Guest tests need the pinned patched QEMU and firmware identities. Stock QEMU
-is not a substitute: it lacks the genuine vector-19 behaviour required by the
-strict Phase 15 checks.
+The regression runner’s guest tests use pinned patched QEMU and firmware.
+Use `python3 tools/boot_stock.py` for the distro-QEMU diagnostic smoke check.
 
 In this workstream's reconstructed sandbox:
 

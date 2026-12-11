@@ -1,0 +1,80 @@
+name: ArenaOS CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.97.0
+  ARENA_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+  ARENA_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  host:
+    name: Host checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          mkdir -p build/ci
+          {
+            sudo apt-get update
+            sudo apt-get install -y ovmf
+            rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-unknown-none,x86_64-unknown-uefi
+          } 2>&1 | tee build/ci/host-setup.log
+      - name: Run host checks
+        run: |
+          {
+            python3 tools/arena_test.py check-registry
+            python3 tools/audit_kernel_isa.py --self-test
+            python3 tools/arena_test.py suite host-heap host-sync host-watch host-face13 boot-entrypoints infra-selftest --no-build-cache
+            python3 tools/arena_test.py verify-run "$(readlink -f build/test-runs/latest)"
+          } 2>&1 | tee build/ci/host-checks.log
+      - name: Upload host evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arenaos-host-evidence
+          path: |
+            build/ci/
+            build/test-runs/
+            !build/test-runs/latest/**
+          retention-days: 14
+  stock-boot:
+    name: Stock QEMU boot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          mkdir -p build/ci
+          {
+            sudo apt-get update
+            sudo apt-get install -y binutils ovmf qemu-system-x86 python3-venv
+            rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools --target x86_64-unknown-none,x86_64-unknown-uefi
+            python3 -m venv build/venv
+            build/venv/bin/python -m pip install -r tools/phase15_external/requirements.txt
+          } 2>&1 | tee build/ci/stock-setup.log
+      - name: Build, boot, and shut down
+        run: build/venv/bin/python tools/boot_stock.py 2>&1 | tee build/ci/stock-check.log
+      - name: Upload stock boot evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arenaos-stock-boot-evidence
+          path: |
+            build/ci/
+            build/boot-runs/
+            !build/boot-runs/*/scratch.img
+          retention-days: 14

@@ -18,6 +18,33 @@ if [[ -f "$REPO_ROOT/tools/dev-env/env.sh" ]]; then
     # shellcheck disable=SC1091
     source "$REPO_ROOT/tools/dev-env/env.sh"
 fi
+if [[ -n "${ARENA_RUST_BIN:-}" ]]; then
+    export PATH="$ARENA_RUST_BIN:$PATH"
+fi
+
+run_guest_suite() {
+    local script="$1" evidence rc=0
+    if [[ -z "${ARENA_QUALIFICATION_LOG_DIR:-}" ]]; then
+        python3 "$script"
+        return $?
+    fi
+    evidence="$ARENA_QUALIFICATION_LOG_DIR/$(basename "$script" .py)"
+    mkdir "$evidence" || return 1
+    ARENA_TEST_ATTEMPT_DIR="$evidence" PYTHONUNBUFFERED=1 python3 "$script" \
+        2>&1 | tee "$evidence/suite.log" || rc=$?
+    if (( rc != 0 )); then
+        # Some older suites launch QEMU directly and write their raw evidence
+        # under build/. Save it before the next suite can replace it.
+        mkdir "$evidence/build-logs"
+        find "$REPO_ROOT/build" -maxdepth 1 -type f \
+            \( -name '*.log' -o -name '*.txt' \) \
+            -exec cp -- '{}' "$evidence/build-logs/" +
+    fi
+    if [[ -d "$evidence/evidence-errors" ]]; then
+        return 1
+    fi
+    return "$rc"
+}
 failures=0
 ran=0
 source_commit=$(git -C "$REPO_ROOT" rev-parse HEAD)
@@ -251,7 +278,7 @@ else
 fi
 
 echo "== Phase 13 real installed-application pressure guest"
-if (cd "$REPO_ROOT" && python3 tools/test_phase13_registry_guest.py); then
+if (cd "$REPO_ROOT" && run_guest_suite tools/test_phase13_registry_guest.py); then
     ran=$((ran+1))
 else
     ran=$((ran+1))
@@ -270,7 +297,7 @@ for t in \
     echo "======================================================================"
     echo "== running $(basename "$t")"
     echo "======================================================================"
-    if (cd "$REPO_ROOT" && python3 "$t"); then
+    if (cd "$REPO_ROOT" && run_guest_suite "$t"); then
         ran=$((ran+1))
     else
         ran=$((ran+1))
@@ -287,7 +314,7 @@ for t in "$REPO_ROOT"/tools/test_m*.py; do
     echo "======================================================================"
     echo "== running $(basename "$t")"
     echo "======================================================================"
-    if python3 "$t"; then
+    if run_guest_suite "$t"; then
         ran=$((ran+1))
     else
         ran=$((ran+1))

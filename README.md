@@ -28,18 +28,20 @@ automated tests that boot the real system in QEMU.
 | **Phase 9 — Graphics** | ✅ **complete** (isolated ring-3 GOP/virtio-gpu display, bounded shared regions, compositor, bitmap font/toolkit, two independent clients, real keyboard/QMP pixels, tested original-client death and fail-stop service death; no restart or pointer claim) | **79/79** historical/graphics suites; final EFI `a1cb60cb8749b5cc355e146a6ea4b768dd27367959338cdd2d795811c5a8f925` passed **100/100** graphics-aware boots; independently pixel-verified `releases/checkpoints/phase9-complete/` |
 | Phase 10 — Desktop applications | ⬜ planned | `docs/ROADMAP.md` |
 
-## Quickstart (this sandbox)
+## Quickstart
+
+On x86-64 Linux, install the [stock boot dependencies](docs/DEV-ENV.md#stock-qemu-setup)
+once, then run this from the checkout:
 
 ```bash
-tools/dev-env/bootstrap.sh     # one-time: Rust 1.97 + bare-metal sysroots + QEMU/EDK2 + musl (idempotent)
-source tools/dev-env/env.sh    # shell environment
-tools/run_tests.sh             # build → boot in QEMU → assert milestone markers → verdict
-tools/run.sh                   # interactive: watch the system boot on serial (Ctrl-A X to exit)
+python3 tools/boot_stock.py
 ```
 
-On a normal workstation with system packages (`qemu-system-x86`, `ovmf`,
-Rust with the `x86_64-unknown-uefi` target), the same scripts work
-unmodified — see `docs/DEV-ENV.md` for resolution order and overrides.
+The command builds ArenaOS, boots it with distro QEMU and OVMF, waits for the
+shell, and sends `shutdown`. It prints the directory under `build/boot-runs/`
+that contains its build, serial, and emulator logs. The stock diagnostic image
+runs the Phase 15 checks that the emulator supports and reports `XF NOT RUN`.
+Formal milestone evidence comes from [strict qualification](docs/testing/README.md#strict-qualification).
 
 ## Run a released build in your own QEMU
 

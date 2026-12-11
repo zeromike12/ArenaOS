@@ -42,7 +42,14 @@ def build() -> bytes:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["--verify"]):
+        raise SystemExit("usage: build_phase14_bundle.py [--verify]")
     blob = build()
+    if sys.argv[1:] == ["--verify"]:
+        if not OUTPUT.is_file() or OUTPUT.read_bytes() != blob:
+            raise SystemExit("error: checked-in Phase-14 signed fixture differs")
+        print(f"Phase-14 signed APB1 verified: SHA-256 {EXPECTED_SHA256}")
+        sys.exit(0)
     # Write-if-changed (see tools/build_phase14_pie.sh): avoid needless
     # mtime churn on a byte-identical guarded artifact. build() above
     # still refuses any bytes other than the expected identity.

@@ -472,6 +472,8 @@ def test_semantic_verdicts() -> None:
 
 
 def test_accelerator_failure_cannot_pass() -> None:
+    from unittest.mock import patch
+
     import arena_env
     import mtest
 
@@ -490,7 +492,8 @@ def test_accelerator_failure_cannot_pass() -> None:
         old = os.environ.get("ARENA_QEMU")
         os.environ["ARENA_QEMU"] = str(fake)
         try:
-            rc, _serial, _dt = mtest.run_qemu("infra-fake-qemu", esp)
+            with patch.object(mtest, "_current_attempt_dir", return_value=None):
+                rc, _serial, _dt = mtest.run_qemu("infra-fake-qemu", esp)
         finally:
             if old is None:
                 os.environ.pop("ARENA_QEMU", None)

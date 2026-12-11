@@ -131,9 +131,9 @@ def run_preflight(args: argparse.Namespace, manifest: dict,
     qemu = str(args.qemu_binary.resolve())
     roms = str(args.rom_dir.resolve())
     version = subprocess.run([qemu, "--version"], env=env, text=True,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
     accel = subprocess.run([qemu, "-accel", "help"], env=env, text=True,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
     advertised = [line.strip() for line in accel.stdout.splitlines()[1:] if line.strip()]
     base = {
         "backend_id": manifest["backend_id"],
@@ -185,8 +185,10 @@ def run_preflight(args: argparse.Namespace, manifest: dict,
     return result, identity
 
 
-def runner_env(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
-    env = os.environ.copy()
+def runner_env(args: argparse.Namespace, base_env=None) -> tuple[dict[str, str], list[str]]:
+    env = os.environ.copy() if base_env is None else base_env.copy()
+    env.pop("PHASE15_CANDIDATE_MANIFEST", None)
+    env.pop("ARENA_PHASE15_BOOT_LOG_DIR", None)
     prefix = qemu_prefix({"qemu": args.qemu_binary.resolve(),
                           "lib_dir": args.lib_dir.resolve(),
                           "rom_dir": args.rom_dir.resolve()})
@@ -196,9 +198,10 @@ def runner_env(args: argparse.Namespace) -> tuple[dict[str, str], list[str]]:
     env["ARENA_PHASE15_EFI"] = str(args.efi.resolve())
     env["ARENA_PHASE15_ESP"] = str(args.esp.resolve())
     env["PHASE15_PYTHON"] = sys.executable
-    env["PYTHONPATH"] = os.pathsep.join(
-        item for item in (str(ROOT / "build/onboarding/python"), env.get("PYTHONPATH", "")) if item
-    )
+    if base_env is None:
+        env["PYTHONPATH"] = os.pathsep.join(
+            item for item in (str(ROOT / "build/onboarding/python"), env.get("PYTHONPATH", "")) if item
+        )
     return env, prefix
 
 
@@ -259,11 +262,34 @@ def save_boot_receipt(args: argparse.Namespace, out: Path, label: str,
     return json.loads((out / f"{label}.json").read_text())
 
 
-def run_strict(args: argparse.Namespace, manifest: dict, manifest_path: Path) -> int:
+def run_logged(command, log, env, timeout):
+    try:
+        from boot_evidence import stage
+    except ModuleNotFoundError:
+        with log.open("w") as output:
+            result = subprocess.run(command, cwd=ROOT, env=env, text=True,
+                                    stdout=output, stderr=subprocess.STDOUT, timeout=timeout)
+        return subprocess.CompletedProcess(command, result.returncode, log.read_text(errors="replace"))
+
+    try:
+        stage(command, log, env, timeout)
+        status = 0
+    except subprocess.CalledProcessError as error:
+        status = error.returncode
+    return subprocess.CompletedProcess(command, status, log.read_text(errors="replace"))
+
+
+def run_strict(args: argparse.Namespace, manifest: dict, manifest_path: Path,
+               *, base_env=None) -> int:
     out = args.receipts.resolve()
     create_new_dir(out)
     preflight, identity = run_preflight(args, manifest, out)
-    env, prefix = runner_env(args)
+    env, prefix = runner_env(args, base_env)
+    guest_logs = ROOT / "build"
+    if base_env is not None:
+        guest_logs = out / "raw"
+        guest_logs.mkdir()
+        env.update(ARENA_PHASE15_BOOT_LOG_DIR=str(guest_logs), PYTHONUNBUFFERED="1")
     command = [sys.executable, str(ROOT / "tools/test_m15_guest.py")]
     run_meta = metadata(args, manifest, identity, prefix + command, "strict-two-profile")
     (out / "command.txt").write_text(
@@ -274,9 +300,7 @@ def run_strict(args: argparse.Namespace, manifest: dict, manifest_path: Path) ->
         f"ARENA_PHASE15_EFI={env['ARENA_PHASE15_EFI']}\n"
         f"ARENA_PHASE15_ESP={env['ARENA_PHASE15_ESP']}\n"
         + shlex.join(command) + "\n")
-    completed = subprocess.run(command, cwd=ROOT, env=env, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    (out / "strict-run.log").write_text(completed.stdout)
+    completed = run_logged(command, out / "strict-run.log", env, 600)
     parsed: dict[str, int | None] = {}
     for label in PROFILE_LABELS:
         match = re.search(rf"\[{re.escape(label)}\] (?:PASS|FAIL): QEMU process exited cleanly \(rc=(-?\d+)\)",
@@ -293,8 +317,8 @@ def run_strict(args: argparse.Namespace, manifest: dict, manifest_path: Path) ->
             and f"[{label}] PASS: every reported historical and Phase-15 result passed" in completed.stdout
         )
         receipts.append(save_boot_receipt(
-            args, out, label, ROOT / "build" / f"serial-{label}.log",
-            ROOT / "build" / f"qemu-stderr-{label}.log", parsed[label], profile_pass,
+            args, out, label, guest_logs / f"serial-{label}.log",
+            guest_logs / f"qemu-stderr-{label}.log", parsed[label], profile_pass,
             manifest_path))
     passed = harness_pass and all(item["qualification_pass"] for item in receipts)
     run_meta.update({
@@ -321,11 +345,12 @@ def run_strict(args: argparse.Namespace, manifest: dict, manifest_path: Path) ->
 
 
 def run_stability_tier(args: argparse.Namespace, manifest: dict,
-                       manifest_path: Path, tier: str, out: Path) -> tuple[int, dict]:
+                       manifest_path: Path, tier: str, out: Path,
+                       *, base_env=None, candidate=False) -> tuple[int, dict]:
     count = TIERS[tier]
     create_new_dir(out)
     preflight, identity = run_preflight(args, manifest, out)
-    env, prefix = runner_env(args)
+    env, prefix = runner_env(args, base_env)
     env.update({
         "PHASE15_STRICT_GATE": "1",
         "PHASE15_PYTHON": sys.executable,
@@ -335,6 +360,8 @@ def run_stability_tier(args: argparse.Namespace, manifest: dict,
         "PHASE15_QEMU_BINARY": str(args.qemu_binary.resolve()),
         "PHASE15_QEMU_SHA256": manifest["emulator"]["binary_sha256"],
     })
+    if candidate:
+        env["PHASE15_CANDIDATE_MANIFEST"] = str(manifest_path)
     command = ["bash", str(ROOT / "tools/stability_loop.sh"), str(count)]
     run_meta = metadata(args, manifest, identity, prefix + command, f"strict-{tier.lower()}")
     run_meta.update({"tier": tier, "required_boots": count,
@@ -348,9 +375,7 @@ def run_stability_tier(args: argparse.Namespace, manifest: dict,
         f"PHASE15_STRICT_EFI={env['PHASE15_STRICT_EFI']}\n" +
         f"PHASE15_STRICT_ESP={env['PHASE15_STRICT_ESP']}\n" +
         shlex.join(command) + "\n")
-    completed = subprocess.run(command, cwd=ROOT, env=env, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    (out / "stability-run.log").write_text(completed.stdout)
+    completed = run_logged(command, out / "stability-run.log", env, 14400)
     receipts = sorted((out / "boots").glob("boot-*.json")) if (out / "boots").is_dir() else []
     per_boot = [json.loads(path.read_text()) for path in receipts]
     pass_count = sum(bool(item.get("qualification_pass")) for item in per_boot)
