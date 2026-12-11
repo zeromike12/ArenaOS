@@ -10,10 +10,14 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROFILE="${ARENA_BUILD_PROFILE:-release}"
+OUTPUT_DIR="${ARENA_BUILD_OUTPUT_DIR:-$REPO_ROOT/build}"
 
 if [[ -f "$REPO_ROOT/tools/dev-env/env.sh" ]]; then
     # shellcheck disable=SC1091
     source "$REPO_ROOT/tools/dev-env/env.sh"
+fi
+if [[ -n "${ARENA_RUST_BIN:-}" ]]; then
+    export PATH="$ARENA_RUST_BIN:$PATH"
 fi
 
 PROFILE_FLAG="--release"
@@ -36,8 +40,13 @@ echo "payload image: ${PAYLOAD_ELF#"$REPO_ROOT"/} ($(stat -c%s "$PAYLOAD_ELF") b
 
 # Phase 14: the genuine rust-lld static PIE fixture is embedded in the kernel
 # mutation corpus and must be rebuilt from its locked crate-local configuration.
-echo "== building native static PIE fixture (userspace/phase14-pie) =="
-"$REPO_ROOT/tools/build_phase14_pie.sh"
+if [[ "${ARENA_PHASE14_VERIFY_ONLY:-0}" == 1 ]]; then
+    echo "== verifying pinned Phase-14 PIE and APB1 fixtures for diagnostic development =="
+    "$REPO_ROOT/tools/build_phase14_pie.sh" --verify
+else
+    echo "== building native static PIE fixture (userspace/phase14-pie) =="
+    "$REPO_ROOT/tools/build_phase14_pie.sh"
+fi
 
 # Phase 15: handwritten native ring-3 x87/SSE/FXSAVE fixture. It is embedded
 # in the kernel only for the independent m15 guest suite; executable loading
@@ -302,10 +311,11 @@ fi
 cargo build $PROFILE_FLAG "${KERNEL_FEATURE_ARGS[@]}"
 
 EFI_SRC="$REPO_ROOT/kernel/target/x86_64-unknown-uefi/$PROFILE_DIR/arena-boot.efi"
-mkdir -p "$REPO_ROOT/build"
-cp "$EFI_SRC" "$REPO_ROOT/build/arena-boot.efi"
-printf '%s\n' "${ARENA_GRAPHICS_FIXTURE:-desktop}" > "$REPO_ROOT/build/graphics-profile.txt"
-echo "kernel image: build/arena-boot.efi ($(stat -c%s "$REPO_ROOT/build/arena-boot.efi") bytes)"
+mkdir -p "$OUTPUT_DIR"
+cp "$EFI_SRC" "$OUTPUT_DIR/arena-boot.efi"
+printf '%s\n' "${ARENA_GRAPHICS_FIXTURE:-desktop}" > "$OUTPUT_DIR/graphics-profile.txt"
+EFI_OUTPUT="$OUTPUT_DIR/arena-boot.efi"
+echo "kernel image: ${EFI_OUTPUT#"$REPO_ROOT"/} ($(stat -c%s "$EFI_SRC") bytes)"
 
 # ADR-0012 / proposed ADR-0113 invariant: ordinary kernel code remains
 # integer-only. The only FP/SIMD instructions allowed in the EFI image are
@@ -326,8 +336,8 @@ if [[ -z "$DISASM" ]]; then
 fi
 python3 "$REPO_ROOT/tools/audit_kernel_isa.py" --self-test
 python3 "$REPO_ROOT/tools/audit_kernel_isa.py" \
-    --objdump "$DISASM" --image "$REPO_ROOT/build/arena-boot.efi"
+    --objdump "$DISASM" --image "$OUTPUT_DIR/arena-boot.efi"
 
 if [[ "${1:-}" == "--image" ]]; then
-    python3 "$REPO_ROOT/tools/espimg.py" "$REPO_ROOT/build/arena-boot.efi" "$REPO_ROOT/build/arena-esp.img"
+    python3 "$REPO_ROOT/tools/espimg.py" "$OUTPUT_DIR/arena-boot.efi" "$OUTPUT_DIR/arena-esp.img"
 fi

@@ -41,6 +41,7 @@ honest-SKIP compatibility tests.
 Exit code: 0 = PASS, 1 = FAIL (with the serial tail printed for diagnosis).
 """
 
+import json
 import os
 import re
 import shutil
@@ -378,13 +379,14 @@ DEFAULT_CONSOLE: ConsoleScript = [
 
 
 def timeout_diagnostics(label: str, serial_log: Path, vcon_capture: Path,
-                        qmp_sock: Path) -> None:
+                        qmp_sock: Path, *, output_dir: Path | None = None) -> None:
     """Preserve an actual hung boot and locate its CPU before SIGKILL.
 
     In particular, an OVMF-only boot must not be misreported as a guest
     deadlock. No verdict is changed and there is no automatic retry.
     """
-    snapshot = arena_env.build_dir() / f"serial-{label}-timeout.log"
+    bdir = output_dir if output_dir is not None else arena_env.build_dir()
+    snapshot = bdir / f"serial-{label}-timeout.log"
     if serial_log.exists():
         shutil.copyfile(serial_log, snapshot)
     serial = snapshot.read_bytes() if snapshot.exists() else b""
@@ -407,7 +409,7 @@ def timeout_diagnostics(label: str, serial_log: Path, vcon_capture: Path,
         session.close()
     except Exception as exc:  # diagnostics must not override the timeout
         info.append(f"QMP diagnosis unavailable: {exc!r}")
-    report = arena_env.build_dir() / f"timeout-{label}.txt"
+    report = bdir / f"timeout-{label}.txt"
     report.write_text("\n".join(info) + "\n")
     print(f"[{label}] timed out; preserved serial and QMP CPU evidence in {report}")
 
@@ -602,6 +604,7 @@ def boot(label: str, esp: Path,
          pointer: bool = False,
          extra_args: list[str] | None = None,
          cpu: str = "qemu64,+nx,+smep,+smap",
+         *, output_dir: Path | None = None, socket_dir: Path | None = None,
          ) -> tuple[int | None, str, float]:
     """One QEMU boot against an EXPLICIT scratch-disk path (M5.4).
 
@@ -619,11 +622,12 @@ def boot(label: str, esp: Path,
     written last) is designed to survive. Returns rc=None for a
     killed boot.
     """
-    bdir = arena_env.build_dir()
+    bdir = output_dir if output_dir is not None else arena_env.build_dir()
+    sockdir = socket_dir if socket_dir is not None else bdir
     vars_img = bdir / f"ovmf-vars-{label}.img"
     shutil.copyfile(arena_env.ovmf_vars_template(), vars_img)
-    qmp_sock = bdir / f"qmp-{label}.sock"
-    vcon_sock = bdir / f"vcon-{label}.sock"
+    qmp_sock = sockdir / f"qmp-{label}.sock"
+    vcon_sock = sockdir / f"vcon-{label}.sock"
     serial_log = bdir / f"serial-{label}.log"
     if serial_log.exists():
         serial_log.unlink()
@@ -674,24 +678,27 @@ def boot(label: str, esp: Path,
     # an empty serial log, and a harness that throws that away turns a
     # one-line explanation into a bisect. (Learned while chasing an
     # rc=1 that QEMU had explained perfectly the whole time.)
-    err_log = arena_env.build_dir() / f"qemu-stderr-{label}.log"
+    err_log = bdir / f"qemu-stderr-{label}.log"
+    if output_dir is not None:
+        (bdir / "qemu-command.json").write_text(json.dumps(cmd, indent=2) + "\n")
     dns_stop = threading.Event()
-    dns_sock = udp_dns_fixture.bind()
-    dns_log = bdir / f"udp-dns-{label}.log"
-    dns_log.write_text("")
-    dns_thread = threading.Thread(target=udp_dns_fixture.actor,
-        args=(dns_sock, dns_stop, dns_log,
-                  os.environ.get("ARENA_DNS_WRONG_TXID") == "1"), daemon=True)
-    dns_thread.start()
     peer_stop = threading.Event()
-    peer_listener = tcp_fixture.bind()
-    peer_thread = threading.Thread(target=tcp_fixture.actor,
-        args=(peer_listener, peer_stop, bdir / f"tcp-{label}.log"), daemon=True)
-    peer_thread.start()
-    with open(serial_log, "wb") as logf, open(err_log, "wb") as errf:
+    dns_log = bdir / f"udp-dns-{label}.log"
+    peer_log = bdir / f"tcp-{label}.log"
+    dns_log.write_text("")
+    peer_log.write_text("")
+    timed_out = False
+    vcon_capture = bdir / f"vcon-{label}.txt"
+    with (open(serial_log, "wb") as logf, open(err_log, "wb") as errf,
+          udp_dns_fixture.bind() as dns_sock, tcp_fixture.bind() as peer_listener):
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=logf,
                                 stderr=errf)
         stop = threading.Event()
+        dns_thread = threading.Thread(target=udp_dns_fixture.actor,
+            args=(dns_sock, dns_stop, dns_log,
+                  os.environ.get("ARENA_DNS_WRONG_TXID") == "1"), daemon=True)
+        peer_thread = threading.Thread(target=tcp_fixture.actor,
+            args=(peer_listener, peer_stop, peer_log), daemon=True)
 
         def feeder() -> None:
             nonlocal killed
@@ -739,47 +746,42 @@ def boot(label: str, esp: Path,
                 time.sleep(0.02)
 
         th = threading.Thread(target=feeder, daemon=True)
-        th.start()
-        # The keyboard fixture: these boots run the full suite too, so
-        # they type the input_service sequence like every other boot.
         typist = threading.Thread(
             target=_typist, args=(DEFAULT_KEYS, serial_log, qmp_sock, stop,
-                                  label),
-            daemon=True)
-        typist.start()
-        # The console actor. NOT optional: the fixture chardev is
-        # `server=on,wait=on`, so QEMU does not finish starting until
-        # somebody is at the far end of the port. A boot() without this
-        # thread hangs before the firmware runs — which is exactly how
-        # the persistence and crash tests failed when the device was
-        # added here and the actor was not.
+                                  label), daemon=True)
         actor = threading.Thread(
             target=vconsole.actor,
-            args=(DEFAULT_CONSOLE, vcon_sock, bdir / f"vcon-{label}.txt",
-                  stop, label),
+            args=(DEFAULT_CONSOLE, vcon_sock, vcon_capture, stop, label),
             daemon=True)
-        actor.start()
+        threads = (dns_thread, peer_thread, th, typist, actor)
         try:
+            for thread in threads:
+                thread.start()
             rc: int | None = proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            timeout_diagnostics(label, serial_log, bdir / f"vcon-{label}.txt", qmp_sock)
-            proc.kill()
-            proc.wait()
+            timed_out = True
+            timeout_diagnostics(label, serial_log, vcon_capture, qmp_sock,
+                                output_dir=bdir)
             rc = None
-            killed = True
-            print(f"[{label}] NOTE: boot timed out before a clean exit — "
-                  f"SIGKILLed (treated as a crash)")
-        stop.set()
-        th.join(timeout=2)
-    peer_stop.set()
-    peer_thread.join(timeout=2)
-    dns_stop.set()
-    dns_thread.join(timeout=2)
+            print(f"[{label}] QEMU exceeded the {timeout_s}s boot deadline")
+        finally:
+            stop.set()
+            peer_stop.set()
+            dns_stop.set()
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            for thread in threads:
+                if thread.ident is not None:
+                    thread.join(timeout=2)
+            if proc.stdin is not None:
+                proc.stdin.close()
     if killed:
         rc = None
     dt = time.monotonic() - t0
     serial = serial_log.read_text(errors="replace") if serial_log.exists() else ""
     LAST_QEMU_EXIT[label] = rc
+    efi = Path(os.environ.get("ARENA_PHASE15_EFI", bdir / "arena-boot.efi"))
     verdict = semantic_exit_rc(rc, serial, label)
     if verdict == 0 and "m7: RESULT PASS (2/2)" in serial and dns_log.read_text().count("DNS_FIXTURE_QUERY ") != 3:
         print(f"[{label}] FAIL: controlled host did not receive exactly three DNS queries: {dns_log}")
@@ -798,16 +800,18 @@ def boot(label: str, esp: Path,
         "label": label, "kind": "boot", "qemu_exit": rc,
         "semantic_verdict": verdict, "duration_s": round(dt, 3),
         "cpu": cpu, "esp": str(esp), "esp_sha256": _sha256_or_none(esp),
-        "efi_sha256": _sha256_or_none(arena_env.REPO_ROOT / "build/arena-boot.efi"),
+        "efi_sha256": _sha256_or_none(efi),
         "scratch_disk": str(scratch),
         "intentional_kill": bool(kill) and killed,
-        "timed_out": killed and not kill,
+        "timed_out": timed_out,
         "workflow_error": workflow_error,
         "qemu_command": cmd,
     }, {"serial.log": serial_log, "qemu-stderr.log": err_log,
         "udp-dns.log": dns_log, "tcp.log": bdir / f"tcp-{label}.log",
         "vcon.txt": bdir / f"vcon-{label}.txt",
         "timeout.txt": bdir / f"timeout-{label}.txt"})
+    if output_dir is not None and timed_out:
+        raise subprocess.TimeoutExpired(cmd, timeout_s)
     if feeder_errors:
         raise RuntimeError(f"{label}: guest workflow assertion failed") from feeder_errors[0]
     return verdict, serial, dt

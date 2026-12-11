@@ -61,11 +61,12 @@ import re
 import secrets
 import selectors
 import shutil
-import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from process_group import adopt_orphans, terminate_group
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
@@ -652,37 +653,6 @@ def _seal_run(run_dir: Path, run_data: dict) -> bool:
         return False
 
 
-def _terminate_process_group(proc: subprocess.Popen, grace_s: float = 2.0
-                             ) -> None:
-    """Terminate and reap a session-leading child and its descendants."""
-    def _signal(sig: int) -> bool:
-        try:
-            os.killpg(proc.pid, sig)
-            return True
-        except (ProcessLookupError, PermissionError):
-            return False
-
-    if proc.poll() is None:
-        _signal(signal.SIGTERM)
-        try:
-            proc.wait(timeout=grace_s)
-        except subprocess.TimeoutExpired:
-            _signal(signal.SIGKILL)
-            try:
-                proc.wait(timeout=grace_s)
-            except subprocess.TimeoutExpired:
-                proc.wait()
-    # The leader may be reaped while descendants still hold the group
-    # (and our pipes) open; leave none behind.
-    if _signal(0):
-        _signal(signal.SIGTERM)
-        end = time.monotonic() + 0.5
-        while time.monotonic() < end and _signal(0):
-            time.sleep(0.02)
-        if _signal(0):
-            _signal(signal.SIGKILL)
-
-
 class SuiteResult:
     def __init__(self, entry_id: str):
         self.entry_id = entry_id
@@ -723,6 +693,7 @@ def run_attempt(entry: dict, attempt_dir: Path, env: dict, work_root: Path,
     descendants_terminated = False
     out_path = attempt_dir / "output.log"
     with open(out_path, "wb") as logf:
+        adopt_orphans()
         proc = subprocess.Popen(
             full_cmd, cwd=cwd, env=suite_env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -779,12 +750,12 @@ def run_attempt(entry: dict, attempt_dir: Path, env: dict, work_root: Path,
                         # running) after the suite process exited. Do not
                         # hang on it, and leave nothing behind.
                         descendants_terminated = True
-                        _terminate_process_group(proc)
+                        terminate_group(proc)
                         drain_available(time.monotonic() + 0.25)
                     break
                 if now >= deadline:
                     timed_out = True
-                    _terminate_process_group(proc)
+                    terminate_group(proc)
                     exit_code = proc.returncode
                     if not output_eof:
                         drain_available(time.monotonic() + 0.5)
@@ -798,6 +769,9 @@ def run_attempt(entry: dict, attempt_dir: Path, env: dict, work_root: Path,
                 events = selector.select(min(0.05, deadline - now))
                 if events:
                     read_once()
+        except BaseException:
+            terminate_group(proc)
+            raise
         finally:
             selector.close()
             try:
@@ -1562,7 +1536,8 @@ def _verify_run_inner(run_dir: Path) -> list[str]:
                 problems.append("qualify PASS did not use the pinned emulator")
             if not firmware.get("matches_phase15_package"):
                 problems.append("qualify PASS firmware mismatch")
-            for target, rec in (env_info.get("libcore") or {}).items():
+            for target in OFFICIAL_LIBCORE:
+                rec = (env_info.get("libcore") or {}).get(target)
                 if not (rec or {}).get("official"):
                     problems.append(f"qualify PASS libcore not official: {target}")
     return problems
@@ -1599,7 +1574,8 @@ def qualify_preconditions(env: dict, env_info: dict, src: dict) -> list[str]:
         blocked.append(f"emulator is not the pinned patched QEMU "
                        f"({q.get('classification')}); strict vector-19 "
                        "evidence requires the exact binary")
-    for target, rec in (env_info.get("libcore") or {}).items():
+    for target in OFFICIAL_LIBCORE:
+        rec = (env_info.get("libcore") or {}).get(target) or {}
         if not rec.get("official"):
             blocked.append(f"sysroot libcore for {target} is not the "
                            "official Phase 16 component")

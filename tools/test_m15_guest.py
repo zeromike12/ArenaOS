@@ -120,6 +120,8 @@ def main() -> int:
         ("phase15-avx", "max,+nx,+smep,+smap", True),
         ("phase15-qemu64", "qemu64,+nx,+smep,+smap", False),
     )
+    raw_logs = os.environ.get("ARENA_PHASE15_BOOT_LOG_DIR")
+    output_dir = Path(raw_logs) if raw_logs else arena_env.build_dir()
     ok = True
     for label, cpu, avx_expected in runs:
         scratch = arena_env.make_scratch_disk(afs2=True)
@@ -130,9 +132,13 @@ def main() -> int:
             scratch,
             timeout_s=mtest.TIMEOUT_S,
             cpu=cpu,
+            output_dir=output_dir if raw_logs else None,
         )
-        arena_env.build_dir().joinpath(f"serial-{label}.log").write_text(serial)
-        print(f"[{label}] elapsed {elapsed:.1f}s; serial: build/serial-{label}.log")
+        serial_log = output_dir / f"serial-{label}.log"
+        if not raw_logs:
+            serial_log.write_text(serial)
+            serial_log = serial_log.relative_to(arena_env.REPO_ROOT)
+        print(f"[{label}] elapsed {elapsed:.1f}s; serial: {serial_log}")
         qemu_rc = mtest.LAST_QEMU_EXIT.get(label)
         ok &= check_serial(label, serial, rc, qemu_rc, avx_expected)
     if ok:

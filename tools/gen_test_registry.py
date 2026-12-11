@@ -441,6 +441,18 @@ def main() -> int:
 
     # ---- infrastructure self-tests -------------------------------------
     entries.append({
+        "id": "boot-entrypoints",
+        "title": "Stock boot verdict, failure logs and strict preflight controls",
+        "kind": "host-python", "cmd": [PY, "tools/test_boot_entrypoints.py"],
+        "cwd": ".", "sources": ["tools/test_boot_entrypoints.py"],
+        "qualification": "infra", "quick": False,
+        "mutates_source": False, "parallel": "host", "timeout_s": 30,
+        "imports": [], "paths": ["tools/boot_stock.py", "tools/boot_evidence.py",
+                                  "tools/qualify.py", "tools/process_group.py"],
+        "negative_controls": "missing guest markers, failed and timed-out commands, and missing strict inputs",
+        "from": "boot and qualification entry points",
+    })
+    entries.append({
         "id": "infra-selftest",
         "title": "Testing-infrastructure controls (cache invalidation, evidence collision, fail-closed, semantic verdicts)",
         "kind": "host-python", "cmd": [PY, "tools/test_arena_test_infra.py"],
@@ -449,7 +461,7 @@ def main() -> int:
         "mutates_source": False, "parallel": "host", "timeout_s": 900,
         "imports": [],
         "paths": ["tools/arena_test.py", "tools/build_cache.py",
-                  "tools/mtest.py", "tools/test_registry.json",
+                  "tools/mtest.py", "tools/process_group.py", "tools/test_registry.json",
                   "tools/test_map.json", "tools/gen_test_registry.py",
                   "tools/backend_controls.py", "tools/fresh_archive_verify.py"],
         "negative_controls": "the suite is itself a set of negative controls",

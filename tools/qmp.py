@@ -75,16 +75,21 @@ class Qmp:
                 self.sock.connect((host, port) if tcp else path)
                 break
             except OSError as e:  # QEMU may not have bound it yet
+                self.sock.close()
                 last = e
                 time.sleep(0.05)
         else:
             raise QmpError(f"could not connect to QMP socket {path}: {last}")
         self.sock.settimeout(10.0)
         self.f = self.sock.makefile("rwb")
-        greeting = self._readline()
-        if "QMP" not in greeting:
-            raise QmpError(f"no QMP greeting on {path}: {greeting}")
-        self.command("qmp_capabilities")
+        try:
+            greeting = self._readline()
+            if "QMP" not in greeting:
+                raise QmpError(f"no QMP greeting on {path}: {greeting}")
+            self.command("qmp_capabilities")
+        except BaseException:
+            self.close()
+            raise
 
     def _readline(self) -> dict:
         line = self.f.readline()

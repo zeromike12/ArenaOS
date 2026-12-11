@@ -14,10 +14,14 @@ CRATE="$REPO_ROOT/userspace/phase14-pie"
 ELF="$CRATE/target/x86_64-unknown-none/release/arena-phase14-pie"
 FIXTURE="$CRATE/fixture.elf"
 
-(
-    cd "$CRATE"
-    cargo build --release --locked
-)
+if [[ "${1:-}" == "--verify" ]]; then
+    ELF="$FIXTURE"
+elif [[ $# == 0 ]]; then
+    (cd "$CRATE" && cargo build --release --locked)
+else
+    echo "usage: $0 [--verify]" >&2
+    exit 2
+fi
 
 if [[ ! -f "$ELF" ]]; then
     echo "error: Rust linker did not produce $ELF" >&2
@@ -55,4 +59,4 @@ print(f"Phase-14 static PIE: {len(raw)} bytes, ELF64 ET_DYN x86-64, SHA-256 {dig
 PY
 
 echo "fixture: ${FIXTURE#"$REPO_ROOT"/}"
-python3 "$REPO_ROOT/tools/build_phase14_bundle.py"
+python3 "$REPO_ROOT/tools/build_phase14_bundle.py" "$@"

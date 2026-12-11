@@ -138,7 +138,7 @@ AFS2_DISK_MIB = 72
 AFS2_BASE_SECTOR = 16384
 
 
-def make_scratch_disk(afs2: bool = False) -> Path:
+def make_scratch_disk(afs2: bool = False, *, path: Path | None = None) -> Path:
     """Create (or re-create) the scratch disk, FORMATTED as AFS1.
 
     M5.2 handed QEMU a zero-filled image; M5.3 (ADR-0023) formats it
@@ -150,7 +150,7 @@ def make_scratch_disk(afs2: bool = False) -> Path:
     """
     import afs1
 
-    p = build_dir() / "scratch.img"
+    p = path if path is not None else build_dir() / "scratch.img"
     with open(p, "wb") as f:
         f.truncate(SCRATCH_MIB * 1024 * 1024)
     afs1.mkfs(p, SCRATCH_MIB * 1024 * 1024 // afs1.SECTOR)
